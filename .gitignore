@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env
+logs/
+data/
+*.log
+migration_checkpoint.json
+minio_listener_checkpoint.json

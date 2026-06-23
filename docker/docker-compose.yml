@@ -1,0 +1,97 @@
+version: '3.8'
+
+services:
+  # ========== Etcd（Milvus 元数据存储） ==========
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.5
+    container_name: kb-etcd
+    environment:  
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - ../data/etcd:/etcd
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ========== MinIO（对象存储，模拟S3） ==========
+  minio:
+    image: minio/minio:latest
+    container_name: kb-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+    ports:
+      - "9002:9000"      # 主机端口9002映射到容器9000
+      - "9001:9001"      # 控制台端口保持不变
+    volumes:
+      - ../data/minio:/data
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # ========== Milvus Standalone（核心检索引擎） ==========
+  milvus:
+    image: milvusdb/milvus:v2.6.5
+    container_name: kb-milvus
+    ports:
+      - "19530:19530"   # gRPC 端口（Python SDK 连接）
+      - "9091:9091"     # 监控指标端口
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: minioadmin
+      MINIO_SECRET_ACCESS_KEY: minioadmin123
+      MINIO_USE_SSL: "false"
+    depends_on:
+      - etcd
+      - minio
+    volumes:
+      - ../data/milvus:/var/lib/milvus
+    command: ["milvus", "run", "standalone"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ========== Redis（查询缓存） ==========
+  redis:
+    image: redis:7-alpine
+    container_name: kb-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - ../data/redis:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ========== MinIO 客户端（初始化存储桶） ==========
+  mc:
+    image: minio/mc:latest
+    container_name: kb-mc
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 10;
+      mc alias set local http://minio:9000 minioadmin minioadmin123;
+      mc mb local/knowledge-base || true;
+      mc policy set public local/knowledge-base;
+      exit 0;
+      " 
